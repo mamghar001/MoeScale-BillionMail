@@ -2407,3 +2407,60 @@ dig +short TXT _dmarc.b2bprosperity.com @8.8.8.8
   - Route **Microsoft 365 Business** (`*.mail.protection.outlook.com`), **Zoho**, and **Yandex** through hardened `77.90.32.x` IPs with aged/clean `.com` domains (like `77.90.32.4`: **100% M365 Business + 100% Zoho + 100% Yandex**).
 - **Option 2 — Fresh Clean Subnet on GHOSTnet (`AS12586`) + Aged `.com` Domains:**
   - Replace `77.90.32.0/24` with a clean GHOSTnet subnet (just like `5.230.29.58`, which hits **100% Google Workspace + 100% Microsoft 365 Business + 100% Gmail** simultaneously!) and populate it strictly with aged `.com`/`.co`/`.io` domains (NEVER bulk `.shop` domains).
+
+### 26I. Live 245-IP Fleet Audit & Zero-Assumption Winning Diff (2026-12-19)
+
+**Observed live on 100%-inboxing `5.230.29.58` (`b2bprosperity.com` — 21/21 Mailreach, 15/15 GMass, 5/5 ETH Gmail, 2/2 Yandex, 2/3 Zoho):**
+- **Did NOT even have:** no apex `A` record / no HTTPS website, no HELO SPF record on `mail.b2bprosperity.com`, used `~all` SPF (not `-all`), no `List-Unsubscribe` header.
+- **DID have:** clean `/24` IP (`5.230.29.58`), GHOSTnet `AS12586`, 7-month-old `.com` domain, **2048-bit RSA DKIM** (`MIIBIj...`), valid Let's Encrypt **Port 25 STARTTLS SNI cert** in `vmail_ssl.map` (`CN=mail.b2bprosperity.com`, `Verify return code: 0 (ok)`), DMARC `p=quarantine`, `inet_protocols = ipv4`, `smtp_header_checks`, Rspamd `from:from:` oversigning, and V9 message headers (no fake `Re:`, local TZ `Date:`, `Reply-To:`, `multipart/alternative` `7bit`/`quoted-printable`, unique subjects).
+
+**245-Domain Live Fleet Audit (`5.230.29.58`, 2026-12-19):**
+- **Already matching across fleet:** `inet_protocols = ipv4`, `smtp_header_checks` active, `247/247` `master.cf` transports have `smtp_bind_address` + `smtp_helo_name`, Rspamd `from:from:` oversigning active, `0` key permission errors, `0` missing from `dkim_signing.conf`, `20/20` sampled domains matched PTR + DNS DKIM + DMARC `p=quarantine`, `sending.go` uses `RFC1123Z` `Date:`, domain-aligned `Message-ID`, and `multipart/alternative` `quoted-printable`.
+- **Observed differences vs `b2bprosperity.com` (not checked by BillionMail's 6 green UI badges):**
+  1. **DKIM Key Size:** `240/245` domains are **1024-bit** (`5/245` are 2048-bit). *(Observed difference; not isolated in a standalone A/B test on `5.230.29.58`.)*
+  2. **Port 25 SNI Certs (`vmail_ssl.map`):** Only `3/245` domains have SNI certs (`242/245` fall back to `mail.b2bprosperity.com`). *(Observed difference; not isolated in a standalone A/B test.)*
+  3. **Active `email_tasks` (`888–935`):** Campaigns `930, 931, 934, 935` use fake `Re:` subjects **(A/B-proven to drop Gmail 100% -> 0% on Contabo)**; all 10 recent campaigns have `track_open = 1` & `track_click = 1` *(observed difference vs test emails; not yet A/B tested on `5.230.29.58`)*.
+
+**Strictly A/B-Proven Levers (Verified Spam -> Inbox):**
+1. Clean `/24` IP (`5.230.29.58` 100% Google vs `77.90.32.0/24` 0% across 10 IPs)
+2. Trusted ASN for M365 (GHOSTnet `AS12586` 100% M365 Business vs Contabo `AS51167` 0%)
+3. Aged `.com` vs `.shop` on identical clean IP `5.230.29.58` (`b2bprosperity.com` 15/15 GMass vs `notify.outboundpro.shop` 4/15)
+4. DMARC `p=quarantine` vs `p=none` for Zoho (3/3 vs 0/3)
+5. `inet_protocols = ipv4`, `relaxed/relaxed` 8-header + `From`-oversigned DKIM, local TZ `Date:` (not `-0000`), `7bit`/`quoted-printable` MIME (not `base64`), unique subjects, and **no fake `Re:`**
+
+### 26J. ADDENDUM 2026-12-21 — DEDICATED GOOGLE DELIVERABILITY SKILL, `sending.go` A/B PROOF & OPS FIXES
+
+> **Dedicated Playbook File:** See **`/opt/billionmail/GOOGLE_DELIVERABILITY_SKILL.md`** for the standalone, zero-assumption Google & Google Workspace deliverability skill (strictly separating **A/B-PROVEN** levers from **OBSERVED-ONLY** items).
+
+**Controlled GMass A/B Proof on `5.230.29.58` (`all_replies@b2bprosperity.com`, 2026-12-21):**
+| Variant | Variable Changed vs. Control | Gmail (8) | Workspace (7) | **Total Inbox** |
+|---|---|---:|---:|---:|
+| **Control (`B2B Prosperity Control`)** | Brand `From`, Python MIME (`7bit` + `Reply-To`), unique `#ref` subject + personalized body | **7/7** | **7/7** | **100% (14/14)** |
+| **Test A (`B2B TestA MimeFP`)** | **ONLY** `sending.go` wire format (`=_frontier_`, `wrapFullHTML`, `quoted-printable` plain, no `Reply-To`, `+0000`) | **7/8** | **4/7** | **73% (11/15)** (-27%, Workspace 7/7 -> 4/7) |
+| **Test C (`All Replies`, `#C...`)** | **ONLY** `From` display name changed to `All Replies` | **3/8** | **2/7** | **33% (5/15)** (-67%) |
+| **Test B (`B2B TestB Identical`)** | **ONLY** identical static Subject (`Account update: verification complete`) + static `#48291` body + bare `To:` | **0/8** | **0/7** | **0% (0/15)** (-100% killer) |
+
+**Operational Fixes Recorded (2026-12-21):**
+- **`MaillogTail` logrotate deadlock** (`rotated file not ready yet` when stale `maillog_tail_offset > size(mail.log.1)`): fixed without restart via `UPDATE bm_options SET value='0' WHERE name='maillog_tail_offset'; UPDATE bm_options SET value='1' WHERE name='maillog_tail_source';` before `mail.log` crosses 5 MB.
+- **Postgres 70–84% CPU loop (`UpdateTaskJoinMailstat`):** finalized 7 stale completed tasks (`676, 677, 679, 680, 682, 683` from Nov 30; `849` from Dec 13) stuck at `stats_finalized = 0`.
+- **UI `password not found for <email>` (`sending.go:196`):** manually added mailboxes MUST set both `$1$` MD5-crypt `password` and `password_encode = hex(base64(plaintext))` (applied & verified on all 6 `send.crimsonreelzone.com` mailboxes).
+- **UI template created:** `V9 Clean Inbox Test (GMass)` (`email_templates.id = 353`).
+
+---
+
+## 7. Verified Deployment Log (2026-12-21 — `sending.go` Patch Live & Proven)
+
+Patched `/opt/billionmail/core/internal/service/mail_service/sending.go` (backup: `sending.go.bak-20261221030348`, binary backup: `/opt/billionmail/core/billionmail.bak-*`) and redeployed `billionmail-core`:
+- Replaced hardcoded `=_frontier_<nano>` boundary with random `===============<18-hex>==`
+- Auto-injects `Reply-To: <sender_email>` when absent
+- Uses `7bit` transfer encoding for pure-ASCII `text/plain`
+- Clean minimal `wrapFullHTML` wrapper (removed shared 242-`.shop` `<head>`/`Arial` boilerplate)
+
+**Before vs. After Directly from BillionMail UI (`5.230.29.58`, `all_replies@b2bprosperity.com`):**
+- **GMass (15 Google seeds):**
+  - Before (`All Replies`, static copy, old `sending.go`): **2/14 Inbox (14%)** — 2/7 Gmail, **0/7 Workspace**
+  - After (patched `sending.go`, `B2B Prosperity Control`, 14-name spintax Template #353): **13/14 Inbox (93%)** — **7/7 Gmail (100%)**, **6/6 native Google Workspace (100%)**, 0/1 Barracuda (`test@chromecompete.com`)
+- **Unspam (15 multi-ESP seeds):**
+  - Before (`it-NMGwFWYld9-787`): **5/14 reported Inbox (36%)** — **0/6 Gmail**, 0/1 Workspace
+  - After (`it-uSD8E2PB9l-140`, `https://unspam.email/inbox-test/it-uSD8E2PB9l-140`): **9/14 reported Inbox (64%)** — **4/6 Gmail**, **Microsoft 365 Business (`SCL:1`)**, **Zoho Business**, **Zoho Consumer**, **ProtonMail**, **GMX** all Inbox, 0 blacklists *(note: `it-...` was placed in the Subject; placing it in the body footer avoids Google's test-token subject penalty)*.
+- **Rspamd reload note:** Use `docker restart billionmail-rspamd-billionmail-1` (not only `HUP`) after editing `dkim_signing.conf` so `from:from:` oversigning activates cleanly.

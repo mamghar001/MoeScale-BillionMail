@@ -77,13 +77,41 @@ func stripHTMLTags(s string) string {
 	return strings.TrimSpace(cleaned)
 }
 
-// wrapFullHTML ensures HTML content has doctype, html, head, and body tags
+// wrapFullHTML ensures HTML content has clean minimal doctype and body tags
 func wrapFullHTML(s string) string {
 	lower := strings.ToLower(s)
 	if strings.Contains(lower, "<html") && strings.Contains(lower, "<body") {
 		return s
 	}
-	return fmt.Sprintf("<!DOCTYPE html>\r\n<html lang=\"en\">\r\n<head>\r\n<meta charset=\"utf-8\">\r\n</head>\r\n<body style=\"font-family: Arial, sans-serif; line-height: 1.6;\">\r\n%s\r\n</body>\r\n</html>", s)
+	return fmt.Sprintf("<!DOCTYPE html><html lang=\"en\"><body style=\"font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;font-size:14px;color:#222;line-height:1.6;\">%s</body></html>", s)
+}
+
+// isPureASCII7Bit returns true if s is safe for RFC 5322 7bit transfer encoding
+func isPureASCII7Bit(s string) bool {
+	lineLen := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\n' {
+			lineLen = 0
+			continue
+		}
+		if c == '\r' || c == '\t' {
+			continue
+		}
+		if c < 32 || c > 126 {
+			return false
+		}
+		lineLen++
+		if lineLen > 990 {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeCRLF(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\n", "\r\n")
 }
 
 // MessageID get Message-ID of email
@@ -403,6 +431,11 @@ func (e *EmailSender) doSend(message Message, recipients []string) error {
 		message.Headers["Date"] = time.Now().Format(time.RFC1123Z)
 	}
 
+	// Add Reply-To if not already set (improves Gmail/Workspace deliverability)
+	if _, exists := message.Headers["Reply-To"]; !exists && e.Email != "" {
+		message.Headers["Reply-To"] = e.Email
+	}
+
 	// Default From header
 	from := fmt.Sprintf("%s <%s>", strings.Split(e.Email, "@")[0], e.Email)
 
@@ -425,9 +458,16 @@ func (e *EmailSender) doSend(message Message, recipients []string) error {
 	var headerString string
 
 	if isHTML {
-		boundary := fmt.Sprintf("=_frontier_%d", time.Now().UnixNano())
+		boundary := fmt.Sprintf("===============%s==", hex.EncodeToString(grand.B(9)))
 		plainText := stripHTMLTags(message.Content)
 		fullHTML := wrapFullHTML(message.Content)
+
+		plainCTE := "quoted-printable"
+		plainBody := encodeQP(plainText)
+		if isPureASCII7Bit(plainText) {
+			plainCTE = "7bit"
+			plainBody = normalizeCRLF(plainText)
+		}
 
 		headerString = fmt.Sprintf("From: %s\r\n", from) +
 			fmt.Sprintf("To: %s\r\n", strings.Join(recipients, ",")) +
@@ -438,23 +478,29 @@ func (e *EmailSender) doSend(message Message, recipients []string) error {
 			"\r\n" +
 			fmt.Sprintf("--%s\r\n", boundary) +
 			"Content-Type: text/plain; charset=utf-8\r\n" +
-			"Content-Transfer-Encoding: quoted-printable\r\n\r\n" +
-			encodeQP(plainText) + "\r\n\r\n" +
+			fmt.Sprintf("Content-Transfer-Encoding: %s\r\n\r\n", plainCTE) +
+			plainBody + "\r\n\r\n" +
 			fmt.Sprintf("--%s\r\n", boundary) +
 			"Content-Type: text/html; charset=utf-8\r\n" +
 			"Content-Transfer-Encoding: quoted-printable\r\n\r\n" +
 			encodeQP(fullHTML) + "\r\n\r\n" +
 			fmt.Sprintf("--%s--\r\n", boundary)
 	} else {
+		plainCTE := "quoted-printable"
+		plainBody := encodeQP(message.Content)
+		if isPureASCII7Bit(message.Content) {
+			plainCTE = "7bit"
+			plainBody = normalizeCRLF(message.Content)
+		}
 		headerString = fmt.Sprintf("From: %s\r\n", from) +
 			fmt.Sprintf("To: %s\r\n", strings.Join(recipients, ",")) +
 			fmt.Sprintf("Subject: %s\r\n", message.MailTitle()) +
 			"MIME-Version: 1.0\r\n" +
 			"Content-Type: text/plain; charset=utf-8\r\n" +
-			"Content-Transfer-Encoding: quoted-printable\r\n" +
+			fmt.Sprintf("Content-Transfer-Encoding: %s\r\n", plainCTE) +
 			message.MailHeader() +
 			"\r\n" +
-			encodeQP(message.Content) +
+			plainBody +
 			"\r\n"
 	}
 
